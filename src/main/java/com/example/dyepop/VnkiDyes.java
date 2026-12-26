@@ -1,5 +1,11 @@
 package com.example.dyepop;
 
+import org.joml.Matrix3x2f;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CompletableFuture;
+import java.util.Base64;
+import java.nio.charset.StandardCharsets;
+import com.mojang.blaze3d.platform.NativeImage;
 import com.google.common.collect.ImmutableMultimap;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -256,34 +262,174 @@ public class VnkiDyes implements ClientModInitializer {
         }
     }
 
-    // Downloads each dye's head skin in the background
+    private static final Path HEAD_CACHE =
+            FabricLoader.getInstance().getConfigDir().resolve("vnkidyes-heads.properties");
+    private static final HttpClient CLIENT = HttpClient.newHttpClient();
+    // Head pixels for the big animation: front, right, left, back, top, then the outer layer
+    private static final Map<String, int[][]> faces = new ConcurrentHashMap<>();
+    private static final int[][] FACE_AT = {{8, 8}, {0, 8}, {16, 8}, {24, 8}, {8, 0}};
+
+    // Loads every dye head, using the saved copy when there is one
     private static void fetchSkins() {
-        HttpClient client = HttpClient.newHttpClient();
+        Properties saved = new Properties();
+        if (Files.exists(HEAD_CACHE)) {
+            try (var in = Files.newInputStream(HEAD_CACHE)) {
+                saved.load(in);
+            } catch (IOException e) {
+                System.err.println("[VnkiDyes] Could not read saved heads: " + e);
+            }
+        }
+        int delay = 0;
         for (String name : allDyes()) {
-            // "Nadeshiko Dye" is DYE_NADESHIKO
-            String id = "DYE_" + name.replace(" Dye", "").replace(' ', '_').toUpperCase(Locale.ROOT);
-            // Tentacle is the odd one out
-            if (name.equals("Tentacle Dye")) id = "TENTACLE_DYE";
-            String file = id;
-            HttpRequest request = HttpRequest.newBuilder(URI.create(String.format(ITEM_URL, file)))
-                    .header("User-Agent", "VnkiDyes")
-                    .timeout(Duration.ofSeconds(20))
-                    .build();
-            client.sendAsync(request, HttpResponse.BodyHandlers.ofString())
-                    .thenAccept(response -> {
-                        if (response.statusCode() != 200) {
-                            System.err.println("[VnkiDyes] No head file for " + file + ": " + response.statusCode());
-                            return;
+            String value = saved.getProperty(name);
+            if (value != null) {
+                skins.put(name, value);
+                later(delay, () -> fetchPixels(name, value, 1));
+            } else {
+                later(delay, () -> fetchHead(name, 1));
+            }
+            delay += 100; // spread out, so the servers don't turn us away
+        }
+    }
+
+    private static void later(long millis, Runnable task) {
+        CompletableFuture.delayedExecutor(millis, TimeUnit.MILLISECONDS).execute(task);
+    }
+
+    private static <T> CompletableFuture<HttpResponse<T>> get(String url, HttpResponse.BodyHandler<T> body) {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .header("User-Agent", "VnkiDyes")
+                .timeout(Duration.ofSeconds(20))
+                .build();
+        return CLIENT.sendAsync(request, body).thenApply(response -> {
+            if (response.statusCode() != 200) throw new IllegalStateException("status " + response.statusCode());
+            return response;
+        });
+    }
+
+    private static void fetchHead(String name, int attempt) {
+        // "Nadeshiko Dye" is DYE_NADESHIKO, except Tentacle
+        String id = name.equals("Tentacle Dye") ? "TENTACLE_DYE"
+                : "DYE_" + name.replace(" Dye", "").replace(' ', '_').toUpperCase(Locale.ROOT);
+        get(String.format(ITEM_URL, id), HttpResponse.BodyHandlers.ofString())
+                .thenAccept(response -> {
+                    JsonObject item = JsonParser.parseString(response.body()).getAsJsonObject();
+                    Matcher m = TEXTURE.matcher(item.get("nbttag").getAsString());
+                    if (!m.find()) throw new IllegalStateException("no skin in item file");
+                    skins.put(name, m.group(1));
+                    saveHeads();
+                    fetchPixels(name, m.group(1), 1);
+                })
+                .exceptionally(error -> {
+                    if (attempt < 5) later(attempt * 4000L, () -> fetchHead(name, attempt + 1));
+                    else System.err.println("[VnkiDyes] Gave up on the head for " + id + ": " + error);
+                    return null;
+                });
+    }
+
+    private static synchronized void saveHeads() {
+        Properties p = new Properties();
+        p.putAll(skins);
+        try (var out = Files.newOutputStream(HEAD_CACHE)) {
+            p.store(out, "vnki's dye heads");
+        } catch (IOException e) {
+            System.err.println("[VnkiDyes] Could not save heads: " + e);
+        }
+    }
+
+    // Downloads the skin picture itself, so it can be drawn sharp at any size
+    private static void fetchPixels(String name, String value, int attempt) {
+        String json = new String(Base64.getDecoder().decode(value), StandardCharsets.UTF_8);
+        String url = JsonParser.parseString(json).getAsJsonObject().getAsJsonObject("textures")
+                .getAsJsonObject("SKIN").get("url").getAsString().replace("http://", "https://");
+        get(url, HttpResponse.BodyHandlers.ofByteArray())
+                .thenAccept(response -> {
+                    try (NativeImage image = NativeImage.read(response.body())) {
+                        int[][] result = new int[10][64];
+                        for (int face = 0; face < 10; face++) {
+                            int x = FACE_AT[face % 5][0] + (face < 5 ? 0 : 32), y = FACE_AT[face % 5][1];
+                            for (int i = 0; i < 64; i++) result[face][i] = image.getPixel(x + i % 8, y + i / 8);
                         }
-                        JsonObject item = JsonParser.parseString(response.body()).getAsJsonObject();
-                        Matcher m = TEXTURE.matcher(item.get("nbttag").getAsString());
-                        if (m.find()) skins.put(name, m.group(1));
-                        else System.err.println("[VnkiDyes] No skin in head file for " + file);
-                    })
-                    .exceptionally(error -> {
-                        System.err.println("[VnkiDyes] Could not load head for " + file + ": " + error);
-                        return null;
-                    });
+                        faces.put(name, result);
+                    } catch (IOException e) {
+                        throw new IllegalStateException(e);
+                    }
+                })
+                .exceptionally(error -> {
+                    if (attempt < 5) later(attempt * 4000L, () -> fetchPixels(name, value, attempt + 1));
+                    else System.err.println("[VnkiDyes] Gave up on the skin for " + name + ": " + error);
+                    return null;
+                });
+    }
+
+    // Each face: top-left corner, direction across, direction down, direction it points
+    private static final float[][][] CUBE = {
+            {{-4, -4, 4}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}},
+            {{-4, -4, -4}, {0, 0, 1}, {0, 1, 0}, {-1, 0, 0}},
+            {{4, -4, 4}, {0, 0, -1}, {0, 1, 0}, {1, 0, 0}},
+            {{4, -4, -4}, {-1, 0, 0}, {0, 1, 0}, {0, 0, -1}},
+            {{-4, -4, -4}, {1, 0, 0}, {0, 0, 1}, {0, -1, 0}}};
+    private static final float TILT = 0.45f;
+
+    // A real 3D head made of flat squares, so it never gets blurry or blocky when big
+    static boolean drawDye(GuiGraphicsExtractor graphics, String name, float cx, float cy, float pixel, float yaw) {
+        int[][] data = faces.get(name);
+        if (data == null || pixel <= 0.05f) return data != null;
+        float cos = (float) Math.cos(yaw), sin = (float) Math.sin(yaw);
+        float tc = (float) Math.cos(TILT), ts = (float) Math.sin(TILT);
+        for (int layer = 0; layer < 2; layer++) {
+            float size = pixel * (layer == 0 ? 1 : 1.125f);
+            for (int face = 0; face < 5; face++) {
+                float[] o = CUBE[face][0], u = CUBE[face][1], v = CUBE[face][2], n = CUBE[face][3];
+                // Skip faces pointing away from you
+                if (-n[1] * ts + (-n[0] * sin + n[2] * cos) * tc <= 0.001f) continue;
+                float[] p = project(o, cos, sin, tc, ts), a = project(u, cos, sin, tc, ts),
+                        b = project(v, cos, sin, tc, ts);
+                float shade = face == 4 ? 1f : face == 0 ? 0.92f : 0.75f;
+                graphics.pose().pushMatrix();
+                graphics.pose().translate(cx + p[0] * size, cy + p[1] * size);
+                graphics.pose().mul(new Matrix3x2f(a[0] * size, a[1] * size, b[0] * size, b[1] * size, 0, 0));
+                int[] pixels = data[layer * 5 + face];
+                for (int i = 0; i < 64; i++) {
+                    int c = pixels[i];
+                    if (c >>> 24 == 0) continue;
+                    int color = (c & 0xFF000000) | (int) ((c >> 16 & 255) * shade) << 16
+                            | (int) ((c >> 8 & 255) * shade) << 8 | (int) ((c & 255) * shade);
+                    graphics.fill(i % 8, i / 8, i % 8 + 1, i / 8 + 1, color);
+                }
+                graphics.pose().popMatrix();
+            }
+        }
+        return true;
+    }
+
+    private static float[] project(float[] point, float cos, float sin, float tc, float ts) {
+        float x = point[0] * cos + point[2] * sin;
+        float z = -point[0] * sin + point[2] * cos;
+        return new float[] {x, point[1] * tc + z * ts};
+    }
+
+    // Gold coins tumbling down from the top of the screen
+    private static void coins(GuiGraphicsExtractor graphics, long age) {
+        for (int i = 0; i < 45; i++) {
+            Random random = new Random(startTime + i * 977L);
+            random.nextInt();
+            long t = age - random.nextInt(1500);
+            if (t < 0) continue;
+            float seconds = t / 1000f;
+            float x = random.nextFloat() * graphics.guiWidth();
+            float y = -10 + seconds * (60 + random.nextFloat() * 70) + seconds * seconds * 60;
+            if (y > graphics.guiHeight() + 10) continue;
+            float width = Math.max(0.15f, Math.abs((float) Math.cos(seconds * 7 + i))); // spinning
+            graphics.pose().pushMatrix();
+            graphics.pose().translate(x, y);
+            graphics.pose().scale(width, 1);
+            graphics.fill(-3, -5, 3, 5, 0xFFB8860B);
+            graphics.fill(-5, -3, 5, 3, 0xFFB8860B);
+            graphics.fill(-3, -4, 3, 4, 0xFFFFD700);
+            graphics.fill(-4, -3, 4, 3, 0xFFFFD700);
+            graphics.fill(-1, -2, 1, 2, 0xFFFFF3A0);
+            graphics.pose().popMatrix();
         }
     }
 
@@ -292,7 +438,7 @@ public class VnkiDyes implements ClientModInitializer {
         Properties p = new Properties();
         try (var in = Files.newInputStream(CONFIG)) {
             p.load(in);
-            speed = Math.clamp(Float.parseFloat(p.getProperty("speed", "1")), 0.5f, 2f);
+            speed = Math.clamp(Float.parseFloat(p.getProperty("speed", "1")), 0.25f, 3f);
             fireworks = Boolean.parseBoolean(p.getProperty("fireworks", "true"));
             for (String name : p.getProperty("collected", "").split(",")) {
                 if (!name.isEmpty()) collected.add(name);
@@ -456,13 +602,15 @@ public class VnkiDyes implements ClientModInitializer {
         float swing = (float) Math.sin(q);
         float size = (Math.max(0f, swing) + 0.1f) * graphics.guiHeight() * 0.4f / 16f;
         float spin = (float) Math.toRadians(900 * Math.abs(swing));
-        float flip = Math.max(0.05f, Math.abs((float) Math.cos(spin)));
+        float cx = graphics.guiWidth() / 2f, cy = graphics.guiHeight() * (0.45f + 0.2f * (1f - swing));
 
+        // Starts turned a little so it ends showing two sides
+        if (drawDye(graphics, dyeName, cx, cy, size * 1.2f, spin + 0.6f)) return;
+
+        // Skin not loaded yet: fall back to the item icon
         graphics.pose().pushMatrix();
-        graphics.pose().translate(graphics.guiWidth() / 2f,
-                graphics.guiHeight() * (0.45f + 0.2f * (1f - swing)));
-        graphics.pose().rotate((float) Math.toRadians(6 * Math.cos(f * 8)));
-        graphics.pose().scale(size * flip, size);
+        graphics.pose().translate(cx, cy);
+        graphics.pose().scale(size * Math.max(0.05f, Math.abs((float) Math.cos(spin))), size);
         graphics.fakeItem(icon(mc), -8, -8);
         graphics.pose().popMatrix();
     }
@@ -518,6 +666,7 @@ public class VnkiDyes implements ClientModInitializer {
         row(graphics, mc, color, (int) (height * 0.72f), scroll);  // bottom moves right
 
         if (fireworks) screenFireworks(graphics, age, COLORS.getOrDefault(dyeName, 0xFFFFFF));
+        coins(graphics, age);
         flyingDye(graphics, mc, age / (float) SHOW_MS); // after the rows, so it's in front
 
     }

@@ -6,6 +6,8 @@ import java.util.Random;
 import java.util.Set;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.AbstractSliderButton;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
@@ -14,8 +16,6 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.item.ItemStack;
 
 public class DyeMenu extends Screen {
-    private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.5f, 2f};
-    private static final float[] VOLUMES = {0.25f, 0.5f, 0.75f, 1f};
     private static final String[] TABS = {"Settings", "Completion", "Chromatic", "Achievements"};
     private static final int CARD = 0xE61E1E24, EDGE = 0xFF3A3A44, WHITE = 0xFFFFFFFF, GRAY = 0xFF9A9AA6,
             GREEN = 0xFF55DD66, RED = 0xFFDD5555, PINK = 0xFFFF55FF;
@@ -47,7 +47,7 @@ public class DyeMenu extends Screen {
         void paint(GuiGraphicsExtractor graphics, boolean hovered);
     }
 
-    private record Spot(Button button, Painter painter) {}
+    private record Spot(AbstractWidget button, Painter painter) {}
 
     private final List<Spot> spots = new ArrayList<>();
 
@@ -85,10 +85,11 @@ public class DyeMenu extends Screen {
     }
 
     private void settings() {
-        setting(0, "Speed", "Animation speed", () -> VnkiDyes.speed + "x", () -> EDGE,
-                () -> VnkiDyes.speed = next(SPEEDS, VnkiDyes.speed));
-        setting(1, "Volume", "All mod sounds", () -> Math.round(VnkiDyes.volume * 100) + "%", () -> EDGE,
-                () -> VnkiDyes.volume = next(VOLUMES, VnkiDyes.volume));
+        // Speed goes from 0.25x to 3x in steps of 0.05, volume from 0% to 100% in steps of 1
+        slider(0, "Speed", (VnkiDyes.speed - 0.25) / 2.75,
+                v -> VnkiDyes.speed = Math.round((0.25 + v * 2.75) * 20) / 20f, () -> VnkiDyes.speed + "x");
+        slider(1, "Volume", VnkiDyes.volume, v -> VnkiDyes.volume = Math.round(v * 100) / 100f,
+                () -> Math.round(VnkiDyes.volume * 100) + "%");
         for (int i = 0; i < VnkiDyes.SOUND_NAMES.length; i++) {
             int sound = i;
             toggle(2 + i, VnkiDyes.SOUND_NAMES[i], "Play this sound", () -> VnkiDyes.soundOn[sound],
@@ -100,6 +101,42 @@ public class DyeMenu extends Screen {
             onClose();
             VnkiDyes.preview();
         });
+    }
+
+    // An ordinary slider does the dragging, and our card is drawn over it
+    private void slider(int slot, String name, double start, java.util.function.DoubleConsumer change,
+                        java.util.function.Supplier<String> value) {
+        int w = panelWidth() / 2 - 3;
+        int x = left() + slot % 2 * (w + 6);
+        int y = 46 + slot / 2 * 34;
+        AbstractSliderButton slider = new AbstractSliderButton(x + 4, y + 16, w - 8, 14, Component.empty(), start) {
+            @Override
+            protected void updateMessage() {
+            }
+
+            @Override
+            protected void applyValue() {
+                change.accept(this.value);
+            }
+        };
+        addRenderableWidget(slider);
+        spots.add(new Spot(slider, (g, hovered) -> {
+            box(g, x, y, w, 31, CARD, hovered ? PINK : EDGE);
+            g.text(font, name + ": " + value.get(), x + 7, y + 5, WHITE);
+            // The handle moves inside the same area you drag
+            int from = x + 8, length = w - 16;
+            double amount = name.equals("Speed") ? (VnkiDyes.speed - 0.25) / 2.75 : VnkiDyes.volume;
+            int knob = from + (int) (amount * length);
+            g.fill(from, y + 21, from + length, y + 24, EDGE);
+            g.fill(from, y + 21, knob, y + 24, PINK);
+            g.fill(knob - 2, y + 17, knob + 2, y + 28, WHITE);
+        }));
+    }
+
+    @Override
+    public void removed() {
+        VnkiDyes.save(); // keeps the slider settings
+        super.removed();
     }
 
     private void toggle(int slot, String name, String info, java.util.function.BooleanSupplier on, Runnable action) {
@@ -149,14 +186,19 @@ public class DyeMenu extends Screen {
             Runnable click = chroma ? () -> {} : () -> VnkiDyes.setCollected(name, !VnkiDyes.collected.contains(name));
             spot(x, y, w, 26, click, (g, hovered) -> {
                 boolean has = owned().contains(name);
-                int rgb = chroma ? rainbow(Math.floorMod(name.hashCode(), 100) / 100f) & 0xFFFFFF
-                        : VnkiDyes.menuColor(name);
+                int rgb;
+                if (chroma) {
+                    // Grey until caught, then moving rainbow
+                    rgb = has ? rainbow(Math.floorMod(name.hashCode(), 100) / 100f) & 0xFFFFFF : 0x666670;
+                } else {
+                    rgb = darken(VnkiDyes.menuColor(name), has ? 0.85f : 0.55f);
+                }
                 box(g, x, y, w, 26, CARD, hovered ? WHITE : 0xFF000000 | rgb);
-                g.fill(x + 1, y + 1, x + w - 1, y + 25, (has ? 0x70000000 : 0x28000000) | rgb);
+                g.fill(x + 1, y + 1, x + w - 1, y + 25, (has ? 0x45000000 : 0x18000000) | rgb);
                 g.fill(x + 1, y + 1, x + 4, y + 25, 0xFF000000 | rgb);
                 g.fakeItem(VnkiDyes.headFor(name), x + 7, y + 5);
                 String label = font.plainSubstrByWidth(name.replace(" Dye", ""), w - 29);
-                g.text(font, label, x + 26, y + 4, 0xFF000000 | rgb);
+                g.text(font, label, x + 26, y + 4, has ? 0xFF000000 | rgb : GRAY);
                 g.text(font, has ? "✔ Owned" : "Missing", x + 26, y + 15, has ? GREEN : GRAY);
             });
         }
@@ -170,6 +212,11 @@ public class DyeMenu extends Screen {
             box(g, x, y, 22, 34, hovered ? 0xFF34343E : CARD, hovered ? PINK : EDGE);
             g.centeredText(font, label, x + 11, y + 13, WHITE);
         });
+    }
+
+    private static int darken(int rgb, float amount) {
+        return (int) ((rgb >> 16 & 255) * amount) << 16 | (int) ((rgb >> 8 & 255) * amount) << 8
+                | (int) ((rgb & 255) * amount);
     }
 
     private static int rainbow(float offset) {
@@ -325,12 +372,15 @@ public class DyeMenu extends Screen {
         // Spins fast, then settles facing you, and shrinks away at the end
         float size = 7 * Math.min(1, t * 4) * fade;
         float turn = (1 - (float) Math.pow(1 - Math.min(1, t / 0.7f), 3)) * 6 * (float) Math.PI;
-        glow(g, (int) cx, (int) cy, (int) (size * 11), rainbow(0) & 0xFFFFFF);
-        g.pose().pushMatrix();
-        g.pose().translate(cx, cy + (float) Math.sin(t * 12) * 4);
-        g.pose().scale(size * Math.max(0.05f, Math.abs((float) Math.cos(turn))), size);
-        g.fakeItem(VnkiDyes.headFor(prizeName), -8, -8);
-        g.pose().popMatrix();
+        float middle = cy + (1 - fade) * 24 + (float) Math.sin(t * 12) * 4; // sinks as it fades
+        glow(g, (int) cx, (int) middle, (int) (size * 11), rainbow(0) & 0xFFFFFF);
+        if (!VnkiDyes.drawDye(g, prizeName, cx, middle, size * 1.2f, turn + 0.6f)) {
+            g.pose().pushMatrix();
+            g.pose().translate(cx, middle);
+            g.pose().scale(size, size);
+            g.fakeItem(VnkiDyes.headFor(prizeName), -8, -8);
+            g.pose().popMatrix();
+        }
 
         int alpha = Math.max(4, (int) (255 * fade)) << 24;
         g.centeredText(font, "CHROMATIC " + prizeName.toUpperCase() + "!", width / 2, height / 2 + 66,
@@ -350,10 +400,12 @@ public class DyeMenu extends Screen {
     // Your head in the corner, turning gently from side to side
     private void myHead(GuiGraphicsExtractor g) {
         float yaw = (float) Math.sin(System.currentTimeMillis() / 900.0) * 0.5f;
-        int cx = 34, cy = height - 34;
-        glow(g, cx, cy, 26, 0x3399FF);
+        int cx = 42, cy = height - 42;
+        // Drawn twice for a stronger white glow
+        glow(g, cx, cy, 40, 0xFFFFFF);
+        glow(g, cx, cy, 30, 0xFFFFFF);
         for (int layer = 0; layer < 2; layer++) {
-            float pixel = layer == 0 ? 4f : 4.5f; // the outer layer sits slightly outside
+            float pixel = layer == 0 ? 5f : 5.625f; // the outer layer sits slightly outside
             float side = Math.abs((float) Math.sin(yaw)), front = (float) Math.cos(yaw);
             float left = -4 * (side + front) * pixel;
             if (yaw > 0) {
@@ -378,13 +430,6 @@ public class DyeMenu extends Screen {
             g.fill(i % 8, i / 8, i % 8 + 1, i / 8 + 1, color);
         }
         g.pose().popMatrix();
-    }
-
-    private static float next(float[] values, float current) {
-        for (float value : values) {
-            if (value > current) return value;
-        }
-        return values[0];
     }
 
     @Override
