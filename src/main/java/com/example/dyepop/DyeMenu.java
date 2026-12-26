@@ -29,6 +29,14 @@ public class DyeMenu extends Screen {
     private String prizeName;
     private long prizeStart, showStart, lastRoll;
     private boolean duplicate;
+
+    // The golden dye and the chromatic boost it can give
+    private Button goldButton;
+    private long goldStart, lastGoldRoll;
+    private static int multiplier = 1;
+    private static long boostEnd;
+    private static String goldMessage = "";
+    private static long goldMessageEnd;
     private int mouseAtX, mouseAtY;
 
     // Head pixels from your skin: right, front, left, then the outer layer in the same order
@@ -66,7 +74,11 @@ public class DyeMenu extends Screen {
     @Override
     protected void init() {
         spots.clear();
-        // Added first so it gets the click even when it's over another button
+        // Added first so they get the click even when over another button
+        goldButton = Button.builder(Component.empty(), b -> catchGold()).bounds(0, -60, 40, 40).build();
+        goldButton.visible = false;
+        goldButton.setAlpha(0);
+        addRenderableWidget(goldButton);
         prize = Button.builder(Component.empty(), b -> catchPrize()).bounds(0, -40, 34, 34).build();
         prize.visible = false;
         prize.setAlpha(0); // the dye itself is drawn over it
@@ -239,6 +251,11 @@ public class DyeMenu extends Screen {
                 catchPrize();
                 return;
             }
+            if (goldButton.visible && Math.abs(mouseAtX - goldButton.getX() - 20) < 32
+                    && Math.abs(mouseAtY - goldButton.getY() - 20) < 32) {
+                catchGold();
+                return;
+            }
             action.run();
             VnkiDyes.save();
             // Lay the screen out again, unless the button closed the menu
@@ -307,7 +324,9 @@ public class DyeMenu extends Screen {
             if (now - lastRoll < 1000) return;
             lastRoll = now;
             Random random = new Random();
-            if (random.nextInt(1000) >= 20) return;
+            // 2% a second, multiplied while a gold boost is running
+            int boost = now < boostEnd ? multiplier : 1;
+            if (random.nextInt(1000) >= 20 * boost) return;
             prizeName = dyes.get(random.nextInt(dyes.size()));
             prizeStart = now;
         }
@@ -331,6 +350,75 @@ public class DyeMenu extends Screen {
             g.fill(px - 2, py - 2, px + 2, py + 2, color);
         }
         head(g, VnkiDyes.headFor(prizeName), x, y, 2.4f, (float) Math.sin(age * 4) * 0.3f);
+    }
+
+    // 0.2% a second: ten times rarer than a chromatic dye
+    private void golden(GuiGraphicsExtractor g) {
+        long now = System.currentTimeMillis();
+        if (goldStart == 0) {
+            goldButton.visible = false;
+            if (now - lastGoldRoll < 1000) return;
+            lastGoldRoll = now;
+            if (new Random().nextInt(1000) >= 2) return;
+            goldStart = now;
+        }
+        float age = (now - goldStart) / 1000f;
+        float x = width * (0.5f - 0.38f * (float) Math.sin(age * 1.1 + goldStart % 5));
+        float y = -30 + age * 30;
+        if (y > height + 30) {
+            goldStart = 0;
+            goldButton.visible = false;
+            return;
+        }
+        goldButton.setPosition((int) x - 20, (int) y - 20);
+        goldButton.visible = true;
+
+        // Big pulsing glow: gold outside, yellow inside
+        int pulse = (int) (Math.sin(age * 5) * 4);
+        glow(g, (int) x, (int) y, 54 + pulse, 0xFFAA00);
+        glow(g, (int) x, (int) y, 40 + pulse, 0xFFD700);
+        glow(g, (int) x, (int) y, 26, 0xFFFF55);
+        VnkiDyes.drawDye(g, VnkiDyes.GOLD, x, y, 3.2f, age * 2.5f);
+    }
+
+    private void catchGold() {
+        if (showStart != 0 || goldStart == 0) return;
+        goldStart = 0;
+        goldButton.visible = false;
+        long now = System.currentTimeMillis();
+        int reward = new Random().nextInt(4);
+        if (reward == 0) {
+            // A free chromatic dye, with the usual show
+            List<String> dyes = List.copyOf(VnkiDyes.allDyes());
+            prizeName = dyes.get(new Random().nextInt(dyes.size()));
+            goldMessage = "GOLD DYE: free chromatic!";
+            catchPrize();
+        } else {
+            multiplier = reward == 1 ? 2 : reward == 2 ? 3 : 5;
+            boostEnd = now + (multiplier == 5 ? 20_000 : 30_000);
+            goldMessage = "GOLD DYE: " + multiplier + "x chromatic chance!";
+            if (VnkiDyes.soundOn[3] && minecraft.player != null) {
+                minecraft.player.playSound(SoundEvents.PLAYER_LEVELUP, VnkiDyes.volume, 1.5f);
+            }
+        }
+        goldMessageEnd = now + 3500;
+    }
+
+    // The reward message and the boost countdown
+    private void boostText(GuiGraphicsExtractor g) {
+        long now = System.currentTimeMillis();
+        g.nextStratum();
+        if (now < goldMessageEnd) {
+            int w = font.width(goldMessage) + 16;
+            box(g, width / 2 - w / 2, 30, w, 16, 0xFF2A2208, 0xFFFFD700);
+            g.centeredText(font, goldMessage, width / 2, 34, 0xFFFFD700);
+        }
+        if (now < boostEnd) {
+            String text = multiplier + "x chromatic: " + (boostEnd - now + 999) / 1000 + "s";
+            int w = font.width(text) + 16;
+            box(g, width / 2 - w / 2, 49, w, 16, 0xFF2A2208, 0xFFFFAA00);
+            g.centeredText(font, text, width / 2, 53, 0xFFFFFF55);
+        }
     }
 
     private void catchPrize() {
@@ -456,8 +544,14 @@ public class DyeMenu extends Screen {
 
         // Drawn last so they sit on top of the menu
         g.nextStratum();
-        if (showStart == 0) chromatic(g, dyes);
+        if (showStart == 0) {
+            chromatic(g, dyes);
+            golden(g);
+        } else {
+            goldButton.visible = false;
+        }
         show(g);
+        boostText(g);
     }
 
     // This year's boosted dyes, at the right of the title bar

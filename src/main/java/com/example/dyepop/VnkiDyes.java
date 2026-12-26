@@ -69,7 +69,7 @@ public class VnkiDyes implements ClientModInitializer {
             "^(?:VERY |CRAZY )?RARE DROP! \\(?(.+? Dye)");
 
     // Short wait so the dye can reach your inventory; the totem animation lasts 2 seconds
-    private static final long DELAY_MS = 300, SHOW_MS = 3000;
+    private static final long DELAY_MS = 300, SHOW_MS = 5000;
     private static boolean popped, dinged;
 
     // Hex colors from the Hypixel SkyBlock wiki
@@ -130,6 +130,16 @@ public class VnkiDyes implements ClientModInitializer {
             + "Kingfisher,Lava,Lucky,Marine,Oasis,Ocean,Pastel Sky,Portal,Red Tulip,Rose,Snowflake,"
             + "Spooky,Sunflower,Sunset,Warden").split(",")).map(n -> n + " Dye").collect(Collectors.toSet());
     static final Set<String> collected = new TreeSet<>();
+    // Bought with chocolate, bingo points or bits, so they never drop either
+    private static final Set<String> BOUGHT_DYES =
+            Set.of("Chocolate Dye", "Bingo Blue Dye", "Pure White Dye", "Pure Black Dye");
+
+    // Only dyes you can actually drop get the drop animation
+    private static Set<String> animatedDyes() {
+        Set<String> dyes = dropDyes();
+        dyes.removeAll(BOUGHT_DYES);
+        return dyes;
+    }
     static boolean fireworks = true;
     static final Set<String> chromatics = new TreeSet<>();
     static boolean dupeDye, dupeChromatic;
@@ -176,7 +186,7 @@ public class VnkiDyes implements ClientModInitializer {
                     .then(ClientCommands.argument("dye", StringArgumentType.greedyString())
                             .suggests((ctx, builder) -> {
                                 String typed = builder.getRemaining().toLowerCase(Locale.ROOT);
-                                Stream.concat(Stream.of("random"), allDyes().stream().map(VnkiDyes::shortName))
+                                Stream.concat(Stream.of("random"), animatedDyes().stream().map(VnkiDyes::shortName))
                                         .filter(option -> option.startsWith(typed))
                                         .forEach(builder::suggest);
                                 return builder.buildFuture();
@@ -187,14 +197,14 @@ public class VnkiDyes implements ClientModInitializer {
                                     preview();
                                     return 1;
                                 }
-                                for (String name : allDyes()) {
+                                for (String name : animatedDyes()) {
                                     if (shortName(name).equals(wanted)) {
                                         dyeName = null;
                                         show(name);
                                         return 1;
                                     }
                                 }
-                                ctx.getSource().sendError(Component.literal("No dye called " + wanted));
+                                ctx.getSource().sendError(Component.literal("No drop dye called " + wanted));
                                 return 0;
                             })));
         });
@@ -243,7 +253,7 @@ public class VnkiDyes implements ClientModInitializer {
 
     // A random dye each time, so you can check the colors
     static void preview() {
-        var names = COLORS.keySet().toArray(new String[0]);
+        var names = COLORS.keySet().stream().filter(n -> !BOUGHT_DYES.contains(n)).toArray(String[]::new);
         dyeName = null;
         show(names[ThreadLocalRandom.current().nextInt(names.length)]);
     }
@@ -290,7 +300,7 @@ public class VnkiDyes implements ClientModInitializer {
         change(() -> {
             if (!collected.add(name) && !name.equals("Chocolate Dye")) dupeDye = true;
         });
-        show(name);
+        if (animatedDyes().contains(name)) show(name); // bought dyes aren't drops
     }
 
     // Returns true if you already had this chromatic dye
@@ -459,6 +469,21 @@ public class VnkiDyes implements ClientModInitializer {
         return true;
     }
 
+    static final String GOLD = "Gold Dye";
+
+    static {
+        int[] shades = {0xFFFFD700, 0xFFFFC21A, 0xFFFFE55C, 0xFFE6A800, 0xFFFFF3A0};
+        int[][] gold = new int[10][64]; // the outer layer stays empty
+        Random random = new Random(7);
+        for (int face = 0; face < 5; face++) {
+            for (int i = 0; i < 64; i++) {
+                boolean edge = i < 8 || i >= 56 || i % 8 == 0 || i % 8 == 7;
+                gold[face][i] = edge ? 0xFFB8860B : shades[random.nextInt(shades.length)];
+            }
+        }
+        faces.put(GOLD, gold);
+    }
+
     private static float[] project(float[] point, float cos, float sin, float tc, float ts) {
         float x = point[0] * cos + point[2] * sin;
         float z = -point[0] * sin + point[2] * cos;
@@ -625,7 +650,7 @@ public class VnkiDyes implements ClientModInitializer {
 
     // Flat fireworks drawn straight onto the screen
     private static void screenFireworks(GuiGraphicsExtractor graphics, long age, int rgb) {
-        for (int burst = 0; burst < 10; burst++) {
+        for (int burst = 0; burst < 18; burst++) {
             long t = age - burst * 220L;
             if (t < 0 || t > 900) continue;
             Random random = new Random(startTime + burst);
@@ -708,11 +733,11 @@ public class VnkiDyes implements ClientModInitializer {
             pop(mc);
         }
         int rgb = COLORS.getOrDefault(dyeName, 0xFFFFFF);
-        if (fireworks && launched < 6 && age >= launched * 400L) {
+        if (fireworks && launched < 10 && age >= launched * 400L) {
             launched++;
             worldFirework(mc, launched % 3 == 0 ? 0xFFFFFF : rgb);
         }
-        if (!dinged && age >= 2200) {
+        if (!dinged && age >= 3800) {
             dinged = true;
             sound(mc, 3, SoundEvents.PLAYER_LEVELUP, 1.2f);
         }
