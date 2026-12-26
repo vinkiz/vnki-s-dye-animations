@@ -48,6 +48,7 @@ import net.minecraft.client.particle.SingleQuadParticle;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.item.ItemStack;
@@ -314,10 +315,32 @@ public class VnkiDyes implements ClientModInitializer {
                 if (stack.getHoverName().getString().contains(dyeName)) return stack;
             }
         }
-        String value = skins.get(dyeName);
-        if (value != null) return heads.computeIfAbsent(dyeName, name -> head(value));
+        return headFor(dyeName);
+    }
+
+    // The dye's custom head, or a magenta dye if its skin hasn't loaded
+    static ItemStack headFor(String name) {
+        String value = skins.get(name);
+        if (value != null) return heads.computeIfAbsent(name, n -> head(value));
         return new ItemStack(BuiltInRegistries.ITEM.getValue(
                 Identifier.withDefaultNamespace("magenta_dye")));
+    }
+
+    // Color used by the menu; animated dyes have no single color, so they cycle
+    static int menuColor(String name) {
+        Integer rgb = COLORS.get(name);
+        if (rgb == null) {
+            float hue = (System.currentTimeMillis() % 4000) / 4000f + Math.floorMod(name.hashCode(), 100) / 100f;
+            return Mth.hsvToRgb(hue % 1f, 0.7f, 1f) & 0xFFFFFF;
+        }
+        int r = rgb >> 16 & 255, g = rgb >> 8 & 255, b = rgb & 255;
+        // Lighten dark dyes so they stay readable
+        if (r * 3 + g * 6 + b < 900) {
+            r = (r + 255) / 2;
+            g = (g + 255) / 2;
+            b = (b + 255) / 2;
+        }
+        return r << 16 | g << 8 | b;
     }
 
     private static ItemStack head(String value) {
