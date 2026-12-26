@@ -123,6 +123,9 @@ public class VnkiDyes implements ClientModInitializer {
             + "Spooky,Sunflower,Sunset,Warden").split(",")).map(n -> n + " Dye").collect(Collectors.toSet());
     static final Set<String> collected = new TreeSet<>();
     static boolean fireworks = true;
+    static final Set<String> chromatics = new TreeSet<>();
+    static boolean dupeDye, dupeChromatic;
+    private static final Map<String, Long> lastDrop = new HashMap<>();
 
     // NotEnoughUpdates item files, only used for the dye head skins
     private static final String ITEM_URL =
@@ -169,7 +172,7 @@ public class VnkiDyes implements ClientModInitializer {
                 Set<String> all = allDyes();
                 for (ItemStack stack : mc.player.getInventory().getNonEquipmentItems()) {
                     String name = stack.getHoverName().getString().replaceAll("§.", "").trim();
-                    if (stack.is(Items.PLAYER_HEAD) && all.contains(name)) setCollected(name, true);
+                    if (stack.is(Items.PLAYER_HEAD) && all.contains(name) && !collected.contains(name)) setCollected(name, true);
                 }
             }
             if (openMenu) {
@@ -205,12 +208,45 @@ public class VnkiDyes implements ClientModInitializer {
             new Achievement("Fraudulence", "Buy the Chocolate Dye", () -> collected.contains("Chocolate Dye")),
             new Achievement("Collector", "Collect 10 dyes", () -> collected.size() >= 10),
             new Achievement("Drop Hunter", "Every non-shop dye", () -> collected.containsAll(dropDyes())),
-            new Achievement("Completionist", "Every single dye", () -> collected.containsAll(allDyes())));
+            new Achievement("Completionist", "Every single dye", () -> collected.containsAll(allDyes())),
+            new Achievement("Seeing Double", "Drop a duplicate dye", () -> dupeDye),
+            new Achievement("Shiny!", "Catch 1 chromatic", () -> !chromatics.isEmpty()),
+            new Achievement("Prism", "Catch 10 chromatics", () -> chromatics.size() >= 10),
+            new Achievement("Spectrum", "All non-shop chromas", () -> chromatics.containsAll(dropDyes())),
+            new Achievement("Full Rainbow", "Every chromatic", () -> chromatics.containsAll(allDyes())),
+            new Achievement("Double Rainbow", "Catch a duplicate", () -> dupeChromatic));
 
     static void setCollected(String name, boolean owned) {
+        change(() -> {
+            if (owned) collected.add(name);
+            else collected.remove(name);
+        });
+    }
+
+    // A real drop from chat: tick it off, and notice duplicates
+    private static void drop(String name) {
+        long now = System.currentTimeMillis();
+        Long last = lastDrop.put(name, now);
+        if (last != null && now - last < 10_000) return; // two messages, one drop
+        change(() -> {
+            if (!collected.add(name) && !name.equals("Chocolate Dye")) dupeDye = true;
+        });
+        show(name);
+    }
+
+    // Returns true if you already had this chromatic dye
+    static boolean catchChromatic(String name) {
+        boolean dupe = chromatics.contains(name);
+        change(() -> {
+            if (!chromatics.add(name)) dupeChromatic = true;
+        });
+        return dupe;
+    }
+
+    // Saves, and shows a banner for anything newly unlocked
+    private static void change(Runnable update) {
         List<Achievement> locked = ACHIEVEMENTS.stream().filter(a -> !a.done().getAsBoolean()).toList();
-        boolean changed = owned ? collected.add(name) : collected.remove(name);
-        if (!changed) return;
+        update.run();
         save();
         for (Achievement a : locked) {
             if (a.done().getAsBoolean()) {
@@ -226,23 +262,26 @@ public class VnkiDyes implements ClientModInitializer {
         for (String name : allDyes()) {
             // "Nadeshiko Dye" is DYE_NADESHIKO
             String id = "DYE_" + name.replace(" Dye", "").replace(' ', '_').toUpperCase(Locale.ROOT);
-            HttpRequest request = HttpRequest.newBuilder(URI.create(String.format(ITEM_URL, id)))
+            // Tentacle is the odd one out
+            if (name.equals("Tentacle Dye")) id = "TENTACLE_DYE";
+            String file = id;
+            HttpRequest request = HttpRequest.newBuilder(URI.create(String.format(ITEM_URL, file)))
                     .header("User-Agent", "VnkiDyes")
                     .timeout(Duration.ofSeconds(20))
                     .build();
             client.sendAsync(request, HttpResponse.BodyHandlers.ofString())
                     .thenAccept(response -> {
                         if (response.statusCode() != 200) {
-                            System.err.println("[VnkiDyes] No head file for " + id + ": " + response.statusCode());
+                            System.err.println("[VnkiDyes] No head file for " + file + ": " + response.statusCode());
                             return;
                         }
                         JsonObject item = JsonParser.parseString(response.body()).getAsJsonObject();
                         Matcher m = TEXTURE.matcher(item.get("nbttag").getAsString());
                         if (m.find()) skins.put(name, m.group(1));
-                        else System.err.println("[VnkiDyes] No skin in head file for " + id);
+                        else System.err.println("[VnkiDyes] No skin in head file for " + file);
                     })
                     .exceptionally(error -> {
-                        System.err.println("[VnkiDyes] Could not load head for " + id + ": " + error);
+                        System.err.println("[VnkiDyes] Could not load head for " + file + ": " + error);
                         return null;
                     });
         }
@@ -258,6 +297,11 @@ public class VnkiDyes implements ClientModInitializer {
             for (String name : p.getProperty("collected", "").split(",")) {
                 if (!name.isEmpty()) collected.add(name);
             }
+            for (String name : p.getProperty("chromatics", "").split(",")) {
+                if (!name.isEmpty()) chromatics.add(name);
+            }
+            dupeDye = Boolean.parseBoolean(p.getProperty("dupeDye", "false"));
+            dupeChromatic = Boolean.parseBoolean(p.getProperty("dupeChromatic", "false"));
             volume = Math.clamp(Float.parseFloat(p.getProperty("volume", "1")), 0f, 1f);
             for (int i = 0; i < soundOn.length; i++) {
                 soundOn[i] = Boolean.parseBoolean(p.getProperty("sound" + i, "true"));
@@ -274,6 +318,9 @@ public class VnkiDyes implements ClientModInitializer {
         for (int i = 0; i < soundOn.length; i++) p.setProperty("sound" + i, String.valueOf(soundOn[i]));
         p.setProperty("fireworks", String.valueOf(fireworks));
         p.setProperty("collected", String.join(",", collected));
+        p.setProperty("chromatics", String.join(",", chromatics));
+        p.setProperty("dupeDye", String.valueOf(dupeDye));
+        p.setProperty("dupeChromatic", String.valueOf(dupeChromatic));
         try (var out = Files.newOutputStream(CONFIG)) {
             p.store(out, "vnki's dye animations");
         } catch (IOException e) {
@@ -286,15 +333,13 @@ public class VnkiDyes implements ClientModInitializer {
         if (m.find()) {
             // Only your own drops, not everyone in the lobby
             if (m.group(1).equals(Minecraft.getInstance().getUser().getName())) {
-                setCollected(m.group(2), true);
-                show(m.group(2));
+                drop(m.group(2));
             }
             return;
         }
         m = RARE_DROP.matcher(text);
         if (m.find()) {
-            setCollected(m.group(1), true);
-            show(m.group(1));
+            drop(m.group(1));
         }
     }
 

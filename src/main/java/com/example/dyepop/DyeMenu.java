@@ -3,6 +3,7 @@ package com.example.dyepop;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.Set;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
@@ -15,7 +16,7 @@ import net.minecraft.world.item.ItemStack;
 public class DyeMenu extends Screen {
     private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.5f, 2f};
     private static final float[] VOLUMES = {0.25f, 0.5f, 0.75f, 1f};
-    private static final String[] TABS = {"Settings", "Completion", "Achievements"};
+    private static final String[] TABS = {"Settings", "Completion", "Chromatic", "Achievements"};
     private static final int CARD = 0xE61E1E24, EDGE = 0xFF3A3A44, WHITE = 0xFFFFFFFF, GRAY = 0xFF9A9AA6,
             GREEN = 0xFF55DD66, RED = 0xFFDD5555, PINK = 0xFFFF55FF;
 
@@ -27,6 +28,19 @@ public class DyeMenu extends Screen {
     private Button prize;
     private String prizeName;
     private long prizeStart, showStart, lastRoll;
+    private boolean duplicate;
+    private int mouseAtX, mouseAtY;
+
+    // Head pixels from your skin: right, front, left, then the outer layer in the same order
+    private static final int[][] SKIN = {
+            {0xFF0F0E0F,0xFF0F0F0E,0xFF0F0F0F,0xFF0F0F0E,0xFF0F0F0E,0xFF0F0F0F,0xFF0F0F0F,0xFF0F0F0F,0xFF0F0E0F,0xFF131212,0xFF0E0F0F,0xFF121212,0xFF131212,0xFF0F0F0F,0xFF121213,0xFF0F0F0E,0xFF0F0F0F,0xFF121212,0xFF0F0F0F,0xFF121212,0xFF121212,0xFF0F0F0F,0xFF121212,0xFF0F0F0F,0xFF0E0F0F,0xFF121212,0xFF0F0F0F,0xFF121212,0xFF121212,0xFF0F0F0F,0xFF131212,0xFF0B0B0B,0xFF0B0B0B,0xFF131212,0xFF0F0F0F,0xFF131213,0xFF121212,0xFF0F0F0F,0xFF121312,0xFF070707,0xFF0B0B0B,0xFF0E0F0F,0xFF0B0B0B,0xFF0F0F0F,0xFF0F0F0F,0xFF010000,0xFF000000,0xFF070607,0xFF060707,0xFF0D0D0D,0xFF0B0B0B,0xFF0D0D0D,0xFF0D0D0D,0xFF000000,0xFF000000,0xFF060707,0xFF070707,0xFF0B0B0B,0xFF070707,0xFF0B0B0A,0xFF0B0B0B,0xFF070707,0xFF000000,0xFF000000},
+            {0xFF0F0F0F,0xFF0F0F0F,0xFF0F0F0F,0xFF0F0F0E,0xFF0F0F0E,0xFF0F0E0F,0xFF0E0F0F,0xFF0F0F0F,0xFF0F0F0F,0xFF0F0F0F,0xFF0F0F0F,0xFF0F0F0F,0xFF0F0E0F,0xFF0F0F0F,0xFF0F0F0F,0xFF0F0E0F,0xFF0F0F0F,0xFF0F0F0F,0xFF0F0F0F,0xFF0E0F0F,0xFF0F0F0F,0xFF0F0E0F,0xFF0F0E0F,0xFF0F0E0F,0xFF0A0B0B,0xFF0B0B0A,0xFF000000,0xFF000000,0xFF000000,0xFF000000,0xFF0B0B0B,0xFF0B0B0B,0xFF070706,0xFF000000,0xFF010000,0xFF000100,0xFF000000,0xFF000000,0xFF010000,0xFF070707,0xFF070707,0xFF000000,0xFF000100,0xFF000001,0xFF000000,0xFF000000,0xFF000000,0xFF070706,0xFF060606,0xFF000000,0xFF010000,0xFF000000,0xFF000000,0xFF000000,0xFF000000,0xFF070607,0xFF000000,0xFF000000,0xFF010000,0xFF000000,0xFF000000,0xFF000000,0xFF000000,0xFF000000},
+            {0xFF0F0F0E,0xFF0E0F0F,0xFF0F0F0F,0xFF0F0F0F,0xFF0F0F0F,0xFF0F0F0F,0xFF0F0F0F,0xFF0F0F0F,0xFF0F0E0F,0xFF121212,0xFF0F0F0F,0xFF121212,0xFF131312,0xFF0F0F0F,0xFF121312,0xFF0F0F0F,0xFF0F0F0F,0xFF121213,0xFF0F0E0F,0xFF121212,0xFF131212,0xFF0F0E0F,0xFF121213,0xFF0F0F0F,0xFF0B0B0A,0xFF121212,0xFF0F0F0F,0xFF121312,0xFF121212,0xFF0F0E0F,0xFF121313,0xFF0F0F0F,0xFF070607,0xFF121213,0xFF0F0F0F,0xFF121212,0xFF121212,0xFF0F0F0F,0xFF121212,0xFF0B0B0B,0xFF070606,0xFF000000,0xFF000000,0xFF0F0F0F,0xFF0F0F0F,0xFF0B0B0A,0xFF0F0F0F,0xFF0B0B0B,0xFF070707,0xFF000000,0xFF000000,0xFF0D0D0D,0xFF0C0C0D,0xFF0B0B0B,0xFF0D0D0D,0xFF060706,0xFF000000,0xFF000001,0xFF070707,0xFF0B0B0B,0xFF0B0B0B,0xFF070707,0xFF0A0B0B,0xFF060707},
+            {0xFF0F0F0F,0xFF0E0F0F,0,0,0,0,0,0,0xFF0F0F0E,0xFF121313,0,0,0,0,0,0,0xFF70B2FF,0xFF70B2FF,0xFF70B2FF,0xFF70B2FF,0xFF70B2FF,0xFF70B2FF,0xFF70B2FF,0xFF70B2FF,0xFF0F0F0F,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0xFF070707,0xFF0B0B0B,0,0,0,0,0,0,0xFF070707,0xFF070707,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
+            {0,0,0,0,0,0,0,0,0,0,0xFF0F0F0F,0xFF121212,0xFF121212,0xFF0F0F0F,0,0,0xFF70B2FF,0xFF70B2FF,0xFF70B2FF,0xFF70B2FF,0xFF70B2FF,0xFF70B2FF,0xFF70B2FF,0xFF70B2FF,0,0xFF121212,0xFF0B0B0B,0xFF121212,0xFF121312,0xFF0B0B0B,0xFF121212,0,0xFF070707,0xFF0C0D0D,0,0xFF0D0D0D,0xFF0D0D0C,0,0xFF0D0D0D,0xFF070707,0xFF070706,0,0,0,0,0,0,0xFF070707,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
+            {0,0,0,0,0,0,0xFF0F0E0E,0xFF0F0F0E,0,0,0,0,0,0,0xFF121212,0xFF0F0F0F,0xFF70B2FF,0xFF70B2FF,0xFF70B2FF,0xFF70B2FF,0xFF70B2FF,0xFF70B2FF,0xFF70B2FF,0xFF70B2FF,0,0,0,0,0,0,0,0xFF70B2FF,0xFF060707,0,0,0,0,0,0,0,0xFF070707,0,0,0,0,0,0,0xFF0B0B0B,0,0,0,0,0,0,0,0xFF060707,0,0,0,0,0,0,0,0},
+    };
+
 
     // Every clickable thing is an ordinary button with our own drawing on top
     private interface Painter {
@@ -38,11 +52,11 @@ public class DyeMenu extends Screen {
     private final List<Spot> spots = new ArrayList<>();
 
     public DyeMenu() {
-        super(Component.literal("vnki's dye animations"));
+        super(Component.literal("vnki's Dye Animations"));
     }
 
     private int panelWidth() {
-        return Math.min(420, width - 12);
+        return Math.min(420, width - 60);
     }
 
     private int left() {
@@ -57,14 +71,17 @@ public class DyeMenu extends Screen {
         prize.visible = false;
         prize.setAlpha(0); // the dye itself is drawn over it
         addRenderableWidget(prize);
-        int third = panelWidth() / 3;
+        int tabWidth = panelWidth() / TABS.length;
         for (int i = 0; i < TABS.length; i++) {
             int index = i;
-            pill(left() + i * third, 22, third - 3, TABS[i], () -> tab == index ? PINK : EDGE, () -> tab = index);
+            pill(left() + i * tabWidth, 22, tabWidth - 3, TABS[i], () -> tab == index ? PINK : EDGE, () -> tab = index);
         }
         if (tab == 0) settings();
-        if (tab == 1) completion();
-        pill(width / 2 - 40, height - 20, 80, "Done", () -> EDGE, this::onClose);
+        if (tab == 1 || tab == 2) completion();
+        spot(width / 2 - 60, height - 29, 120, 27, this::onClose, (g, hovered) -> {
+            box(g, width / 2 - 60, height - 29, 120, 27, hovered ? 0xFF34343E : CARD, hovered ? PINK : EDGE);
+            g.centeredText(font, "DONE", width / 2, height - 19, WHITE);
+        });
     }
 
     private void settings() {
@@ -105,7 +122,12 @@ public class DyeMenu extends Screen {
         });
     }
 
+    private Set<String> owned() {
+        return tab == 2 ? VnkiDyes.chromatics : VnkiDyes.collected;
+    }
+
     private void completion() {
+        boolean chroma = tab == 2;
         List<String> dyes = List.copyOf(dropsOnly ? VnkiDyes.dropDyes() : VnkiDyes.allDyes());
         pill(left(), 44, 110, dropsOnly ? "No shop dyes" : "All dyes", () -> PINK, () -> {
             dropsOnly = !dropsOnly;
@@ -114,7 +136,7 @@ public class DyeMenu extends Screen {
 
         int cols = Math.max(2, panelWidth() / 104);
         int w = panelWidth() / cols - 3;
-        int rows = Math.max(1, (height - 90) / 29);
+        int rows = Math.max(1, (height - 96) / 29);
         int perPage = rows * cols;
         int pages = Math.max(1, (dyes.size() + perPage - 1) / perPage);
         page = Math.floorMod(page, pages);
@@ -123,9 +145,12 @@ public class DyeMenu extends Screen {
             int slot = i - page * perPage;
             int x = left() + slot % cols * (w + 3);
             int y = 64 + slot / cols * 29;
-            spot(x, y, w, 26, () -> VnkiDyes.setCollected(name, !VnkiDyes.collected.contains(name)), (g, hovered) -> {
-                boolean has = VnkiDyes.collected.contains(name);
-                int rgb = VnkiDyes.menuColor(name);
+            // Chromatic dyes can only be caught, so clicking their cards does nothing
+            Runnable click = chroma ? () -> {} : () -> VnkiDyes.setCollected(name, !VnkiDyes.collected.contains(name));
+            spot(x, y, w, 26, click, (g, hovered) -> {
+                boolean has = owned().contains(name);
+                int rgb = chroma ? rainbow(Math.floorMod(name.hashCode(), 100) / 100f) & 0xFFFFFF
+                        : VnkiDyes.menuColor(name);
                 box(g, x, y, w, 26, CARD, hovered ? WHITE : 0xFF000000 | rgb);
                 g.fill(x + 1, y + 1, x + w - 1, y + 25, (has ? 0x70000000 : 0x28000000) | rgb);
                 g.fill(x + 1, y + 1, x + 4, y + 25, 0xFF000000 | rgb);
@@ -135,8 +160,21 @@ public class DyeMenu extends Screen {
                 g.text(font, has ? "✔ Owned" : "Missing", x + 26, y + 15, has ? GREEN : GRAY);
             });
         }
-        pill(left(), height - 20, 70, "< Back", () -> EDGE, () -> page--);
-        pill(left() + panelWidth() - 70, height - 20, 70, "Next >", () -> EDGE, () -> page++);
+        arrow(left() - 26, "<", () -> page--);
+        arrow(left() + panelWidth() + 4, ">", () -> page++);
+    }
+
+    private void arrow(int x, String label, Runnable action) {
+        int y = height / 2 - 17;
+        spot(x, y, 22, 34, action, (g, hovered) -> {
+            box(g, x, y, 22, 34, hovered ? 0xFF34343E : CARD, hovered ? PINK : EDGE);
+            g.centeredText(font, label, x + 11, y + 13, WHITE);
+        });
+    }
+
+    private static int rainbow(float offset) {
+        float hue = (System.currentTimeMillis() % 3000) / 3000f + offset;
+        return 0xFF000000 | Mth.hsvToRgb(hue % 1f, 0.75f, 1f);
     }
 
     private void pill(int x, int y, int w, String label, java.util.function.IntSupplier accent, Runnable action) {
@@ -148,6 +186,12 @@ public class DyeMenu extends Screen {
 
     private void spot(int x, int y, int w, int h, Runnable action, Painter painter) {
         Button button = Button.builder(Component.empty(), b -> {
+            if (showStart != 0) return; // nothing is clickable during the show
+            if (prize.visible && Math.abs(mouseAtX - prize.getX() - 17) < 28
+                    && Math.abs(mouseAtY - prize.getY() - 17) < 28) {
+                catchPrize();
+                return;
+            }
             action.run();
             VnkiDyes.save();
             // Lay the screen out again, unless the button closed the menu
@@ -186,8 +230,11 @@ public class DyeMenu extends Screen {
             float x = fall.nextFloat() * width + (float) Math.sin(now / 700.0 + i) * 8;
             float size = 1.2f + fall.nextFloat() * 1.3f;
             float angle = fall.nextFloat() * 6.28f + now / 1000f * (fall.nextFloat() * 3 - 1.5f);
-            ItemStack stack = VnkiDyes.headFor(dyes.get(fall.nextInt(dyes.size())));
-            head(g, stack, x, fallen % span - 40, size, angle);
+            String name = dyes.get(fall.nextInt(dyes.size()));
+            ItemStack stack = VnkiDyes.headFor(name);
+            float y = fallen % span - 40;
+            glow(g, (int) x, (int) y, (int) (size * 8), VnkiDyes.menuColor(name));
+            head(g, stack, x, y, size, angle);
         }
     }
 
@@ -196,7 +243,7 @@ public class DyeMenu extends Screen {
         Random random = new Random(42); // same seed, so the pile stays still
         for (int column = 0; column <= width; column += 11) {
             double fromMiddle = Math.abs(column * 2.0 / width - 1);
-            double top = 12 + height * 0.32 * Math.pow(fromMiddle, 3);
+            double top = 30 + height * 0.36 * Math.pow(fromMiddle, 3);
             for (double up = 0; up < top; up += 10) {
                 float x = column + random.nextFloat() * 8 - 4;
                 float y = (float) (height - up + random.nextFloat() * 6 - 3);
@@ -206,20 +253,20 @@ public class DyeMenu extends Screen {
         }
     }
 
-    // Once a second there is a 3% chance for a chromatic dye to appear
+    // Once a second there is a 1.5% chance for a chromatic dye to appear
     private void chromatic(GuiGraphicsExtractor g, List<String> dyes) {
         long now = System.currentTimeMillis();
         if (prizeName == null) {
             if (now - lastRoll < 1000) return;
             lastRoll = now;
             Random random = new Random();
-            if (random.nextInt(100) >= 3) return;
+            if (random.nextInt(1000) >= 15) return;
             prizeName = dyes.get(random.nextInt(dyes.size()));
             prizeStart = now;
         }
         float age = (now - prizeStart) / 1000f;
         float x = width * (0.5f + 0.4f * (float) Math.sin(age * 0.9 + prizeStart % 7));
-        float y = -20 + age * 45;
+        float y = -20 + age * 26;
         if (y > height + 20) {
             prizeName = null;
             prize.visible = false;
@@ -240,40 +287,97 @@ public class DyeMenu extends Screen {
     }
 
     private void catchPrize() {
+        if (showStart != 0 || prizeName == null) return;
         showStart = System.currentTimeMillis();
+        duplicate = VnkiDyes.catchChromatic(prizeName);
         prize.visible = false;
         if (VnkiDyes.soundOn[1] && minecraft.player != null) {
             minecraft.player.playSound(SoundEvents.UI_TOAST_CHALLENGE_COMPLETE, VnkiDyes.volume, 1.2f);
         }
     }
 
-    // Rainbow rays, a giant spinning head and a ring of heads bursting out
+    // Rainbow rays, a coin-flipping head and small heads flying out past the screen
     private void show(GuiGraphicsExtractor g) {
-        float t = (System.currentTimeMillis() - showStart) / 3000f;
+        float t = (System.currentTimeMillis() - showStart) / 3500f;
         if (prizeName == null || t >= 1) {
             if (showStart != 0) prizeName = null;
             showStart = 0;
             return;
         }
         float cx = width / 2f, cy = height / 2f;
-        g.fill(0, 0, width, height, (int) (170 * (1 - t)) << 24);
+        float fade = t < 0.7f ? 1 : (1 - t) / 0.3f; // fades out over the last second
+        g.fill(0, 0, width, height, (int) (170 * fade) << 24);
         for (int ray = 0; ray < 16; ray++) {
             g.pose().pushMatrix();
             g.pose().translate(cx, cy);
-            g.pose().rotate(ray * 0.3927f + t * 3);
-            int color = (int) (150 * (1 - t)) << 24 | Mth.hsvToRgb((ray / 16f + t * 2) % 1f, 0.8f, 1f);
-            g.fill(0, -7, width, 7, color);
+            g.pose().rotate(ray * 0.3927f + t * 2);
+            int color = (int) (120 * fade) << 24 | Mth.hsvToRgb((ray / 16f + t * 2) % 1f, 0.8f, 1f);
+            g.fill(0, -6, width, 6, color);
             g.pose().popMatrix();
         }
-        float out = 1 - (float) Math.pow(1 - t, 3);
-        for (int i = 0; i < 14; i++) {
-            float a = i * 0.4488f + t * 2;
-            head(g, VnkiDyes.headFor(prizeName), cx + (float) Math.cos(a) * out * width * 0.45f,
-                    cy + (float) Math.sin(a) * out * height * 0.45f, 2f, a * 3);
+        for (int i = 0; i < 18; i++) {
+            float a = i * 0.349f + t * 1.5f;
+            float out = 0.15f + t * t * 1.3f; // speeds up and leaves the screen
+            head(g, VnkiDyes.headFor(prizeName), cx + (float) Math.cos(a) * out * width * 0.6f,
+                    cy + (float) Math.sin(a) * out * height * 0.6f, 1 + t * 3, a + t * 8);
         }
-        head(g, VnkiDyes.headFor(prizeName), cx, cy, 7 * Math.min(1, t * 4), t * 12.566f);
-        int rainbow = 0xFF000000 | Mth.hsvToRgb((t * 4) % 1f, 0.7f, 1f);
-        g.centeredText(font, "CHROMATIC " + prizeName.toUpperCase() + "!", width / 2, height / 2 + 66, rainbow);
+
+        // Spins fast, then settles facing you, and shrinks away at the end
+        float size = 7 * Math.min(1, t * 4) * fade;
+        float turn = (1 - (float) Math.pow(1 - Math.min(1, t / 0.7f), 3)) * 6 * (float) Math.PI;
+        glow(g, (int) cx, (int) cy, (int) (size * 11), rainbow(0) & 0xFFFFFF);
+        g.pose().pushMatrix();
+        g.pose().translate(cx, cy + (float) Math.sin(t * 12) * 4);
+        g.pose().scale(size * Math.max(0.05f, Math.abs((float) Math.cos(turn))), size);
+        g.fakeItem(VnkiDyes.headFor(prizeName), -8, -8);
+        g.pose().popMatrix();
+
+        int alpha = Math.max(4, (int) (255 * fade)) << 24;
+        g.centeredText(font, "CHROMATIC " + prizeName.toUpperCase() + "!", width / 2, height / 2 + 66,
+                alpha | (rainbow(0) & 0xFFFFFF));
+        if (duplicate) g.centeredText(font, "DUPLICATE", width / 2, height / 2 + 79, alpha | 0xAAAAAA);
+    }
+
+    // A soft glow made of see-through layers
+    private static void glow(GuiGraphicsExtractor g, int x, int y, int radius, int rgb) {
+        for (int layer = 3; layer >= 1; layer--) {
+            int r = radius * (layer + 1) / 3, edge = r / 2;
+            g.fill(x - r, y - edge, x + r, y + edge, 0x14000000 | rgb);
+            g.fill(x - edge, y - r, x + edge, y + r, 0x14000000 | rgb);
+        }
+    }
+
+    // Your head in the corner, turning gently from side to side
+    private void myHead(GuiGraphicsExtractor g) {
+        float yaw = (float) Math.sin(System.currentTimeMillis() / 900.0) * 0.5f;
+        int cx = 34, cy = height - 34;
+        glow(g, cx, cy, 26, 0x3399FF);
+        for (int layer = 0; layer < 2; layer++) {
+            float pixel = layer == 0 ? 4f : 4.5f; // the outer layer sits slightly outside
+            float side = Math.abs((float) Math.sin(yaw)), front = (float) Math.cos(yaw);
+            float left = -4 * (side + front) * pixel;
+            if (yaw > 0) {
+                face(g, SKIN[layer * 3], cx + left, cy - 4 * pixel, side * pixel, pixel, 0.7f);
+                face(g, SKIN[layer * 3 + 1], cx + left + 8 * side * pixel, cy - 4 * pixel, front * pixel, pixel, 1);
+            } else {
+                face(g, SKIN[layer * 3 + 1], cx + left, cy - 4 * pixel, front * pixel, pixel, 1);
+                face(g, SKIN[layer * 3 + 2], cx + left + 8 * front * pixel, cy - 4 * pixel, side * pixel, pixel, 0.7f);
+            }
+        }
+    }
+
+    private static void face(GuiGraphicsExtractor g, int[] pixels, float x, float y, float w, float h, float shade) {
+        g.pose().pushMatrix();
+        g.pose().translate(x, y);
+        g.pose().scale(w, h);
+        for (int i = 0; i < 64; i++) {
+            int c = pixels[i];
+            if (c == 0) continue;
+            int color = (c & 0xFF000000) | (int) ((c >> 16 & 255) * shade) << 16
+                    | (int) ((c >> 8 & 255) * shade) << 8 | (int) ((c & 255) * shade);
+            g.fill(i % 8, i / 8, i % 8 + 1, i / 8 + 1, color);
+        }
+        g.pose().popMatrix();
     }
 
     private static float next(float[] values, float current) {
@@ -292,14 +396,17 @@ public class DyeMenu extends Screen {
         cushion(g, dyes);
         g.nextStratum(); // everything after this is drawn above the dyes
 
+        mouseAtX = mouseX;
+        mouseAtY = mouseY;
         super.extractRenderState(g, mouseX, mouseY, delta);
         g.nextStratum(); // and this covers the plain buttons
         for (Spot spot : spots) spot.painter().paint(g, spot.button().isHovered());
 
         box(g, left(), 3, panelWidth(), 17, CARD, EDGE);
         g.centeredText(font, title, width / 2, 8, PINK);
-        if (tab == 1) progress(g);
-        if (tab == 2) achievements(g);
+        if (tab == 1 || tab == 2) progress(g);
+        if (tab == 3) achievements(g);
+        myHead(g);
 
         // Drawn last so they sit on top of the menu
         g.nextStratum();
@@ -309,7 +416,7 @@ public class DyeMenu extends Screen {
 
     private void progress(GuiGraphicsExtractor g) {
         List<String> dyes = List.copyOf(dropsOnly ? VnkiDyes.dropDyes() : VnkiDyes.allDyes());
-        int owned = (int) dyes.stream().filter(VnkiDyes.collected::contains).count();
+        int owned = (int) dyes.stream().filter(owned()::contains).count();
         int x = left() + 114, w = panelWidth() - 114;
         box(g, x, 44, w, 18, CARD, EDGE);
         String text = owned + "/" + dyes.size() + " (" + owned * 100 / Math.max(1, dyes.size()) + "%)";
@@ -326,16 +433,16 @@ public class DyeMenu extends Screen {
 
     private void achievements(GuiGraphicsExtractor g) {
         int[] colors = {0xFF55FF55, 0xFFFFAA00, 0xFF5599FF, 0xFFFF55FF, 0xFF55FFFF};
-        int y = 46, i = 0;
+        int w = panelWidth() / 2 - 3, i = 0;
         for (VnkiDyes.Achievement a : VnkiDyes.ACHIEVEMENTS) {
+            int x = left() + i % 2 * (w + 6), y = 46 + i / 2 * 26;
             boolean done = a.done().getAsBoolean();
             int color = colors[i++ % colors.length];
-            box(g, left(), y, panelWidth(), 28, CARD, done ? color : EDGE);
-            g.fill(left() + 1, y + 1, left() + 4, y + 27, color);
-            g.text(font, a.name(), left() + 10, y + 5, color);
-            g.text(font, a.info(), left() + 10, y + 17, GRAY);
-            g.text(font, done ? "✔ Unlocked" : "Locked", left() + panelWidth() - 68, y + 10, done ? GREEN : GRAY);
-            y += 31;
+            box(g, x, y, w, 24, CARD, done ? color : EDGE);
+            g.fill(x + 1, y + 1, x + 4, y + 23, color);
+            g.text(font, a.name(), x + 8, y + 3, color);
+            g.text(font, font.plainSubstrByWidth(a.info(), w - 22), x + 8, y + 13, GRAY);
+            if (done) g.text(font, "✔", x + w - 11, y + 3, GREEN);
         }
     }
 }
