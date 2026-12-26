@@ -1,22 +1,14 @@
 package com.example.dyepop;
 
 import java.io.IOException;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
@@ -92,15 +84,6 @@ public class VnkiDyes implements ClientModInitializer {
             Map.entry("Treasure Dye", 0xFCD12A),
             Map.entry("Wild Strawberry Dye", 0xFF43A4));
 
-    // Community-run list of lowest Buy It Now prices, keyed by item ID
-    private static final String PRICE_URL = "https://moulberry.codes/lowestbin.json";
-    private static final HttpClient HTTP = HttpClient.newBuilder()
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .connectTimeout(Duration.ofSeconds(5))
-            .build();
-    private static volatile JsonObject prices;
-    private static long pricesFetched;
-
     // Settings, changed in the /vnkidyes menu
     static final String[] SOUND_NAMES = {"Totem", "Fanfare", "Twinkle", "Level-up"};
     static final boolean[] soundOn = {true, true, true, true};
@@ -122,7 +105,6 @@ public class VnkiDyes implements ClientModInitializer {
                 Identifier.fromNamespaceAndPath("vnkidyes", "popup"), VnkiDyes::render);
 
         load();
-        fetchPrices(); // load early so the price is ready for your first drop
 
         // /vnkidyes opens the menu; /dyetest previews the animation
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> {
@@ -197,39 +179,6 @@ public class VnkiDyes implements ClientModInitializer {
         dyeName = name;
         startTime = now;
         popped = twinkled = dinged = false;
-        fetchPrices();
-    }
-
-    // Runs in the background so the game never freezes; refreshes every 5 minutes at most
-    private static void fetchPrices() {
-        long now = System.currentTimeMillis();
-        if (now - pricesFetched < 300_000) return;
-        pricesFetched = now;
-
-        HttpRequest request = HttpRequest.newBuilder(URI.create(PRICE_URL))
-                .header("User-Agent", "VnkiDyes")
-                .timeout(Duration.ofSeconds(10))
-                .build();
-        HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString())
-                .thenAccept(response -> {
-                    if (response.statusCode() == 200) {
-                        prices = JsonParser.parseString(response.body()).getAsJsonObject();
-                    } else {
-                        System.err.println("[VnkiDyes] Price lookup returned " + response.statusCode());
-                    }
-                })
-                .exceptionally(error -> {
-                    System.err.println("[VnkiDyes] Price lookup failed: " + error);
-                    return null;
-                });
-    }
-
-    private static String priceText() {
-        // "Nadeshiko Dye" is DYE_NADESHIKO
-        String id = "DYE_" + dyeName.replace(" Dye", "").replace(' ', '_').toUpperCase(Locale.ROOT);
-        JsonObject list = prices;
-        if (list == null || !list.has(id)) return "Price unavailable";
-        return String.format(Locale.US, "Lowest BIN: %,d coins", list.get(id).getAsLong());
     }
 
     // Uses the real dye from your inventory if it's there, otherwise a magenta dye
@@ -319,9 +268,6 @@ public class VnkiDyes implements ClientModInitializer {
 
         flyingDye(graphics, mc, age / (float) SHOW_MS); // after the rows, so it's in front
 
-        // Price under the flying dye
-        graphics.centeredText(mc.font, priceText(),
-                graphics.guiWidth() / 2, (int) (height * 0.65f), 0xFFFFAA00);
     }
 
     private static void row(GuiGraphicsExtractor graphics, Minecraft mc, int color, int y, float shift) {
