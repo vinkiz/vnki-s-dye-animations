@@ -1,7 +1,6 @@
 package com.example.dyepop;
 
 import com.google.common.collect.ImmutableMultimap;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.authlib.GameProfile;
@@ -14,10 +13,12 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -122,9 +123,11 @@ public class VnkiDyes implements ClientModInitializer {
     static final Set<String> collected = new TreeSet<>();
     static boolean fireworks = true;
 
-    // Official item list, only used for the dye head skins
-    private static final String ITEMS_URL = "https://api.hypixel.net/v2/resources/skyblock/items";
-    private static volatile Map<String, String> skins = Map.of();
+    // NotEnoughUpdates item files, only used for the dye head skins
+    private static final String ITEM_URL =
+            "https://raw.githubusercontent.com/NotEnoughUpdates/NotEnoughUpdates-REPO/master/items/%s.json";
+    private static final Pattern TEXTURE = Pattern.compile("Value:\\s*\"([A-Za-z0-9+/=]+)\"");
+    private static final Map<String, String> skins = new ConcurrentHashMap<>();
     private static final Map<String, ItemStack> heads = new HashMap<>();
 
     private static String banner;
@@ -185,7 +188,6 @@ public class VnkiDyes implements ClientModInitializer {
     static Set<String> allDyes() {
         Set<String> all = new TreeSet<>(COLORS.keySet());
         all.addAll(SHOP_DYES);
-        all.addAll(skins.keySet());
         return all;
     }
 
@@ -217,29 +219,32 @@ public class VnkiDyes implements ClientModInitializer {
         }
     }
 
+    // Downloads each dye's head skin in the background
     private static void fetchSkins() {
-        HttpRequest request = HttpRequest.newBuilder(URI.create(ITEMS_URL))
-                .header("User-Agent", "VnkiDyes")
-                .timeout(Duration.ofSeconds(20))
-                .build();
-        HttpClient.newHttpClient().sendAsync(request, HttpResponse.BodyHandlers.ofString())
-                .thenAccept(response -> {
-                    Map<String, String> found = new HashMap<>();
-                    JsonObject body = JsonParser.parseString(response.body()).getAsJsonObject();
-                    for (JsonElement element : body.getAsJsonArray("items")) {
-                        JsonObject item = element.getAsJsonObject();
-                        if (!item.has("id") || !item.get("id").getAsString().startsWith("DYE_") || !item.has("skin")) continue;
-                        JsonElement skin = item.get("skin");
-                        String value = skin.isJsonObject()
-                                ? skin.getAsJsonObject().get("value").getAsString() : skin.getAsString();
-                        found.put(item.get("name").getAsString().replaceAll("§.", ""), value);
-                    }
-                    skins = found;
-                })
-                .exceptionally(error -> {
-                    System.err.println("[VnkiDyes] Could not load dye heads: " + error);
-                    return null;
-                });
+        HttpClient client = HttpClient.newHttpClient();
+        for (String name : allDyes()) {
+            // "Nadeshiko Dye" is DYE_NADESHIKO
+            String id = "DYE_" + name.replace(" Dye", "").replace(' ', '_').toUpperCase(Locale.ROOT);
+            HttpRequest request = HttpRequest.newBuilder(URI.create(String.format(ITEM_URL, id)))
+                    .header("User-Agent", "VnkiDyes")
+                    .timeout(Duration.ofSeconds(20))
+                    .build();
+            client.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+                    .thenAccept(response -> {
+                        if (response.statusCode() != 200) {
+                            System.err.println("[VnkiDyes] No head file for " + id + ": " + response.statusCode());
+                            return;
+                        }
+                        JsonObject item = JsonParser.parseString(response.body()).getAsJsonObject();
+                        Matcher m = TEXTURE.matcher(item.get("nbttag").getAsString());
+                        if (m.find()) skins.put(name, m.group(1));
+                        else System.err.println("[VnkiDyes] No skin in head file for " + id);
+                    })
+                    .exceptionally(error -> {
+                        System.err.println("[VnkiDyes] Could not load head for " + id + ": " + error);
+                        return null;
+                    });
+        }
     }
 
     private static void load() {
