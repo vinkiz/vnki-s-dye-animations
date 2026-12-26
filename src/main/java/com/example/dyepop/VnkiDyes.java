@@ -1,9 +1,32 @@
 package com.example.dyepop;
 
+import com.google.common.collect.ImmutableMultimap;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.mojang.authlib.GameProfile;
+import com.mojang.authlib.properties.Property;
+import com.mojang.authlib.properties.PropertyMap;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Random;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.ResolvableProfile;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ThreadLocalRandom;
@@ -36,8 +59,8 @@ public class VnkiDyes implements ClientModInitializer {
             "^(?:VERY |CRAZY )?RARE DROP! \\(?(.+? Dye)");
 
     // Short wait so the dye can reach your inventory; the totem animation lasts 2 seconds
-    private static final long DELAY_MS = 300, SHOW_MS = 2000;
-    private static boolean popped, twinkled, dinged;
+    private static final long DELAY_MS = 300, SHOW_MS = 3000;
+    private static boolean popped, dinged;
 
     // Hex colors from the Hypixel SkyBlock wiki
     private static final Map<String, Integer> COLORS = Map.ofEntries(
@@ -85,12 +108,28 @@ public class VnkiDyes implements ClientModInitializer {
             Map.entry("Wild Strawberry Dye", 0xFF43A4));
 
     // Settings, changed in the /vnkidyes menu
-    static final String[] SOUND_NAMES = {"Totem", "Fanfare", "Twinkle", "Level-up"};
+    static final String[] SOUND_NAMES = {"Totem", "Fanfare", "Fireworks", "Level-up"};
     static final boolean[] soundOn = {true, true, true, true};
     static float speed = 1f, volume = 1f;
     private static boolean openMenu;
     private static final Path CONFIG =
             FabricLoader.getInstance().getConfigDir().resolve("vnkidyes.properties");
+
+    // Dyes from fire sales or the tailor shop, left out of the "drops only" list
+    static final Set<String> SHOP_DYES = Stream.of(("Aurora,Black Ice,Black Opal,Dusk,Forest,Frog,Hellebore,Jerry,"
+            + "Kingfisher,Lava,Lucky,Marine,Oasis,Ocean,Pastel Sky,Portal,Red Tulip,Rose,Snowflake,"
+            + "Spooky,Sunflower,Sunset,Warden").split(",")).map(n -> n + " Dye").collect(Collectors.toSet());
+    static final Set<String> collected = new TreeSet<>();
+    static boolean fireworks = true;
+
+    // Official item list, only used for the dye head skins
+    private static final String ITEMS_URL = "https://api.hypixel.net/v2/resources/skyblock/items";
+    private static volatile Map<String, String> skins = Map.of();
+    private static final Map<String, ItemStack> heads = new HashMap<>();
+
+    private static String banner;
+    private static long bannerStart;
+    private static int launched, ticks;
 
     private static String dyeName;
     private static long startTime;
@@ -105,6 +144,7 @@ public class VnkiDyes implements ClientModInitializer {
                 Identifier.fromNamespaceAndPath("vnkidyes", "popup"), VnkiDyes::render);
 
         load();
+        fetchSkins();
 
         // /vnkidyes opens the menu; /dyetest previews the animation
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> {
@@ -120,6 +160,14 @@ public class VnkiDyes implements ClientModInitializer {
 
         // Opened a tick later, so closing the chat doesn't close the menu too
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+            // Once a second, tick off any dye sitting in your inventory
+            if (++ticks % 20 == 0 && mc.player != null) {
+                Set<String> all = allDyes();
+                for (ItemStack stack : mc.player.getInventory().getNonEquipmentItems()) {
+                    String name = stack.getHoverName().getString().replaceAll("§.", "").trim();
+                    if (stack.is(Items.PLAYER_HEAD) && all.contains(name)) setCollected(name, true);
+                }
+            }
             if (openMenu) {
                 openMenu = false;
                 mc.gui.setScreen(new DyeMenu());
@@ -134,12 +182,76 @@ public class VnkiDyes implements ClientModInitializer {
         show(names[ThreadLocalRandom.current().nextInt(names.length)]);
     }
 
+    static Set<String> allDyes() {
+        Set<String> all = new TreeSet<>(COLORS.keySet());
+        all.addAll(SHOP_DYES);
+        all.addAll(skins.keySet());
+        return all;
+    }
+
+    static Set<String> dropDyes() {
+        Set<String> drops = allDyes();
+        drops.removeAll(SHOP_DYES);
+        return drops;
+    }
+
+    record Achievement(String name, String info, BooleanSupplier done) {}
+
+    static final List<Achievement> ACHIEVEMENTS = List.of(
+            new Achievement("First Dye", "Get your first dye", () -> !collected.isEmpty()),
+            new Achievement("Fraudulence", "Buy the Chocolate Dye", () -> collected.contains("Chocolate Dye")),
+            new Achievement("Collector", "Collect 10 dyes", () -> collected.size() >= 10),
+            new Achievement("Drop Hunter", "Every non-shop dye", () -> collected.containsAll(dropDyes())),
+            new Achievement("Completionist", "Every single dye", () -> collected.containsAll(allDyes())));
+
+    static void setCollected(String name, boolean owned) {
+        List<Achievement> locked = ACHIEVEMENTS.stream().filter(a -> !a.done().getAsBoolean()).toList();
+        boolean changed = owned ? collected.add(name) : collected.remove(name);
+        if (!changed) return;
+        save();
+        for (Achievement a : locked) {
+            if (a.done().getAsBoolean()) {
+                banner = "Achievement unlocked: " + a.name();
+                bannerStart = System.currentTimeMillis();
+            }
+        }
+    }
+
+    private static void fetchSkins() {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(ITEMS_URL))
+                .header("User-Agent", "VnkiDyes")
+                .timeout(Duration.ofSeconds(20))
+                .build();
+        HttpClient.newHttpClient().sendAsync(request, HttpResponse.BodyHandlers.ofString())
+                .thenAccept(response -> {
+                    Map<String, String> found = new HashMap<>();
+                    JsonObject body = JsonParser.parseString(response.body()).getAsJsonObject();
+                    for (JsonElement element : body.getAsJsonArray("items")) {
+                        JsonObject item = element.getAsJsonObject();
+                        if (!item.has("id") || !item.get("id").getAsString().startsWith("DYE_") || !item.has("skin")) continue;
+                        JsonElement skin = item.get("skin");
+                        String value = skin.isJsonObject()
+                                ? skin.getAsJsonObject().get("value").getAsString() : skin.getAsString();
+                        found.put(item.get("name").getAsString().replaceAll("§.", ""), value);
+                    }
+                    skins = found;
+                })
+                .exceptionally(error -> {
+                    System.err.println("[VnkiDyes] Could not load dye heads: " + error);
+                    return null;
+                });
+    }
+
     private static void load() {
         if (!Files.exists(CONFIG)) return;
         Properties p = new Properties();
         try (var in = Files.newInputStream(CONFIG)) {
             p.load(in);
             speed = Math.clamp(Float.parseFloat(p.getProperty("speed", "1")), 0.5f, 2f);
+            fireworks = Boolean.parseBoolean(p.getProperty("fireworks", "true"));
+            for (String name : p.getProperty("collected", "").split(",")) {
+                if (!name.isEmpty()) collected.add(name);
+            }
             volume = Math.clamp(Float.parseFloat(p.getProperty("volume", "1")), 0f, 1f);
             for (int i = 0; i < soundOn.length; i++) {
                 soundOn[i] = Boolean.parseBoolean(p.getProperty("sound" + i, "true"));
@@ -154,6 +266,8 @@ public class VnkiDyes implements ClientModInitializer {
         p.setProperty("speed", String.valueOf(speed));
         p.setProperty("volume", String.valueOf(volume));
         for (int i = 0; i < soundOn.length; i++) p.setProperty("sound" + i, String.valueOf(soundOn[i]));
+        p.setProperty("fireworks", String.valueOf(fireworks));
+        p.setProperty("collected", String.join(",", collected));
         try (var out = Files.newOutputStream(CONFIG)) {
             p.store(out, "vnki's dye animations");
         } catch (IOException e) {
@@ -165,11 +279,17 @@ public class VnkiDyes implements ClientModInitializer {
         Matcher m = ANNOUNCE.matcher(text);
         if (m.find()) {
             // Only your own drops, not everyone in the lobby
-            if (m.group(1).equals(Minecraft.getInstance().getUser().getName())) show(m.group(2));
+            if (m.group(1).equals(Minecraft.getInstance().getUser().getName())) {
+                setCollected(m.group(2), true);
+                show(m.group(2));
+            }
             return;
         }
         m = RARE_DROP.matcher(text);
-        if (m.find()) show(m.group(1));
+        if (m.find()) {
+            setCollected(m.group(1), true);
+            show(m.group(1));
+        }
     }
 
     private static void show(String name) {
@@ -178,18 +298,72 @@ public class VnkiDyes implements ClientModInitializer {
         if (name.equals(dyeName) && now - startTime < 10_000) return;
         dyeName = name;
         startTime = now;
-        popped = twinkled = dinged = false;
+        popped = dinged = false;
+        launched = 0;
     }
 
-    // Uses the real dye from your inventory if it's there, otherwise a magenta dye
+    // Your own item if you have it, otherwise the dye head from Hypixel's item list
     private static ItemStack icon(Minecraft mc) {
         if (mc.player != null) {
             for (ItemStack stack : mc.player.getInventory().getNonEquipmentItems()) {
                 if (stack.getHoverName().getString().contains(dyeName)) return stack;
             }
         }
+        String value = skins.get(dyeName);
+        if (value != null) return heads.computeIfAbsent(dyeName, name -> head(value));
         return new ItemStack(BuiltInRegistries.ITEM.getValue(
                 Identifier.withDefaultNamespace("magenta_dye")));
+    }
+
+    private static ItemStack head(String value) {
+        GameProfile profile = new GameProfile(UUID.nameUUIDFromBytes(value.getBytes()), "dye",
+                new PropertyMap(ImmutableMultimap.of("textures", new Property("textures", value))));
+        ItemStack stack = new ItemStack(Items.PLAYER_HEAD);
+        stack.set(DataComponents.PROFILE, ResolvableProfile.createResolved(profile));
+        return stack;
+    }
+
+    // A firework explosion in the world, somewhere around you
+    private static void worldFirework(Minecraft mc, int rgb) {
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+        double angle = Math.toRadians(mc.player.getYRot() + random.nextDouble(-60, 60));
+        double distance = random.nextDouble(5, 9);
+        double x = mc.player.getX() - Math.sin(angle) * distance;
+        double y = mc.player.getY() + random.nextDouble(2, 5);
+        double z = mc.player.getZ() + Math.cos(angle) * distance;
+        float r = (rgb >> 16 & 255) / 255f, g = (rgb >> 8 & 255) / 255f, b = (rgb & 255) / 255f;
+        for (int i = 0; i < 90; i++) {
+            double dx = random.nextGaussian(), dy = random.nextGaussian(), dz = random.nextGaussian();
+            double length = Math.sqrt(dx * dx + dy * dy + dz * dz) * 3;
+            if (mc.particleEngine.createParticle(ParticleTypes.FIREWORK, x, y, z,
+                    dx / length, dy / length, dz / length) instanceof SingleQuadParticle particle) {
+                particle.setColor(r, g, b);
+            }
+        }
+        sound(mc, 2, SoundEvents.FIREWORK_ROCKET_BLAST, 1.0f);
+    }
+
+    // Flat fireworks drawn straight onto the screen
+    private static void screenFireworks(GuiGraphicsExtractor graphics, long age, int rgb) {
+        for (int burst = 0; burst < 10; burst++) {
+            long t = age - burst * 220L;
+            if (t < 0 || t > 900) continue;
+            Random random = new Random(startTime + burst);
+            // Alternate left and right so the middle stays clear
+            double cx = graphics.guiWidth() * ((burst % 2 == 0 ? 0.08 : 0.67) + random.nextDouble() * 0.25);
+            double cy = graphics.guiHeight() * (0.15 + random.nextDouble() * 0.6);
+            float f = t / 900f;
+            double radius = graphics.guiHeight() * 0.18 * (1 - Math.pow(1 - f, 3));
+            int alpha = Math.max(4, (int) (255 * (1 - f)));
+            int color = alpha << 24 | (burst % 3 == 2 ? 0xFFFFFF : rgb);
+            for (int i = 0; i < 32; i++) {
+                double a = i * Math.PI / 16;
+                double reach = i % 2 == 0 ? radius : radius * 0.6;
+                int x = (int) (cx + Math.cos(a) * reach);
+                int y = (int) (cy + Math.sin(a) * reach + 25 * f * f);
+                graphics.fill(x, y, x + 2, y + 2, color);
+            }
+        }
     }
 
     private static void sound(Minecraft mc, int index, SoundEvent event, float pitch) {
@@ -237,6 +411,9 @@ public class VnkiDyes implements ClientModInitializer {
     }
 
     private static void render(GuiGraphicsExtractor graphics, DeltaTracker delta) {
+        if (banner != null && System.currentTimeMillis() - bannerStart < 4000) {
+            graphics.centeredText(Minecraft.getInstance().font, banner, graphics.guiWidth() / 2, 8, 0xFFFFD700);
+        }
         if (dyeName == null) return;
         // "age" runs faster or slower depending on the speed setting
         long real = System.currentTimeMillis() - startTime - DELAY_MS;
@@ -248,11 +425,12 @@ public class VnkiDyes implements ClientModInitializer {
             popped = true;
             pop(mc);
         }
-        if (!twinkled && age >= 700) {
-            twinkled = true;
-            sound(mc, 2, SoundEvents.FIREWORK_ROCKET_TWINKLE, 1.0f);
+        int rgb = COLORS.getOrDefault(dyeName, 0xFFFFFF);
+        if (fireworks && launched < 6 && age >= launched * 400L) {
+            launched++;
+            worldFirework(mc, launched % 3 == 0 ? 0xFFFFFF : rgb);
         }
-        if (!dinged && age >= 1500) {
+        if (!dinged && age >= 2200) {
             dinged = true;
             sound(mc, 3, SoundEvents.PLAYER_LEVELUP, 1.2f);
         }
@@ -266,6 +444,7 @@ public class VnkiDyes implements ClientModInitializer {
         row(graphics, mc, color, (int) (height * 0.12f), -scroll); // top moves left
         row(graphics, mc, color, (int) (height * 0.72f), scroll);  // bottom moves right
 
+        if (fireworks) screenFireworks(graphics, age, COLORS.getOrDefault(dyeName, 0xFFFFFF));
         flyingDye(graphics, mc, age / (float) SHOW_MS); // after the rows, so it's in front
 
     }
