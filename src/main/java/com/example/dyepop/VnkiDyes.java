@@ -1,5 +1,7 @@
 package com.example.dyepop;
 
+import net.minecraft.network.chat.Component;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import org.joml.Matrix3x2f;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CompletableFuture;
@@ -165,10 +167,36 @@ public class VnkiDyes implements ClientModInitializer {
                 openMenu = true;
                 return 1;
             }));
-            dispatcher.register(ClientCommands.literal("dyetest").executes(ctx -> {
-                preview();
-                return 1;
-            }));
+            // /dyetest necron, /dyetest wild strawberry, /dyetest random
+            dispatcher.register(ClientCommands.literal("dyetest")
+                    .executes(ctx -> {
+                        preview();
+                        return 1;
+                    })
+                    .then(ClientCommands.argument("dye", StringArgumentType.greedyString())
+                            .suggests((ctx, builder) -> {
+                                String typed = builder.getRemaining().toLowerCase(Locale.ROOT);
+                                Stream.concat(Stream.of("random"), allDyes().stream().map(VnkiDyes::shortName))
+                                        .filter(option -> option.startsWith(typed))
+                                        .forEach(builder::suggest);
+                                return builder.buildFuture();
+                            })
+                            .executes(ctx -> {
+                                String wanted = shortName(StringArgumentType.getString(ctx, "dye"));
+                                if (wanted.equals("random")) {
+                                    preview();
+                                    return 1;
+                                }
+                                for (String name : allDyes()) {
+                                    if (shortName(name).equals(wanted)) {
+                                        dyeName = null;
+                                        show(name);
+                                        return 1;
+                                    }
+                                }
+                                ctx.getSource().sendError(Component.literal("No dye called " + wanted));
+                                return 0;
+                            })));
         });
 
         // Opened a tick later, so closing the chat doesn't close the menu too
@@ -186,6 +214,31 @@ public class VnkiDyes implements ClientModInitializer {
                 mc.gui.setScreen(new DyeMenu());
             }
         });
+    }
+
+    // "Wild Strawberry Dye" and "wild_strawberry" both become "wild strawberry"
+    private static String shortName(String name) {
+        return name.toLowerCase(Locale.ROOT).replace('_', ' ').replaceAll(" dye$", "").trim();
+    }
+
+    // Vincent's picks by SkyBlock year: two 2x dyes, then the 3x dye (from the Hypixel SkyBlock Wiki)
+    private static final Map<Integer, String[]> BOOSTS = Map.of(
+            534, new String[] {"Brass", "Emerald", "Frostbitten"},
+            535, new String[] {"Aquamarine", "Celeste", "Matcha"},
+            536, new String[] {"Pelt", "Wild Strawberry", "Archfiend"},
+            538, new String[] {"Dung", "Pearlescent", "Carmine"},
+            539, new String[] {"Celadon", "Flame", "Secret"},
+            540, new String[] {"Archfiend", "Jade", "Periwinkle"},
+            541, new String[] {"Bone", "Dark Purple", "Celadon"});
+
+    // SkyBlock started on 11 June 2019 and a SkyBlock year lasts 124 real hours
+    static int skyblockYear() {
+        return (int) ((System.currentTimeMillis() / 1000 - 1560275700L) / 446400) + 1;
+    }
+
+    // The three boosted dyes this year, or null if the mod has no data for it
+    static String[] boosted() {
+        return BOOSTS.get(skyblockYear());
     }
 
     // A random dye each time, so you can check the colors
@@ -308,9 +361,12 @@ public class VnkiDyes implements ClientModInitializer {
     }
 
     private static void fetchHead(String name, int attempt) {
-        // "Nadeshiko Dye" is DYE_NADESHIKO, except Tentacle
-        String id = name.equals("Tentacle Dye") ? "TENTACLE_DYE"
-                : "DYE_" + name.replace(" Dye", "").replace(' ', '_').toUpperCase(Locale.ROOT);
+        // "Nadeshiko Dye" is DYE_NADESHIKO, with two exceptions
+        String id = switch (name) {
+            case "Tentacle Dye" -> "TENTACLE_DYE";
+            case "Brass Dye" -> "DYE_COPPER"; // Brass was renamed from Copper
+            default -> "DYE_" + name.replace(" Dye", "").replace(' ', '_').toUpperCase(Locale.ROOT);
+        };
         get(String.format(ITEM_URL, id), HttpResponse.BodyHandlers.ofString())
                 .thenAccept(response -> {
                     JsonObject item = JsonParser.parseString(response.body()).getAsJsonObject();
@@ -411,10 +467,10 @@ public class VnkiDyes implements ClientModInitializer {
 
     // Gold coins tumbling down from the top of the screen
     private static void coins(GuiGraphicsExtractor graphics, long age) {
-        for (int i = 0; i < 45; i++) {
+        for (int i = 0; i < 110; i++) {
             Random random = new Random(startTime + i * 977L);
             random.nextInt();
-            long t = age - random.nextInt(1500);
+            long t = age - random.nextInt(1800);
             if (t < 0) continue;
             float seconds = t / 1000f;
             float x = random.nextFloat() * graphics.guiWidth();
@@ -423,7 +479,12 @@ public class VnkiDyes implements ClientModInitializer {
             float width = Math.max(0.15f, Math.abs((float) Math.cos(seconds * 7 + i))); // spinning
             graphics.pose().pushMatrix();
             graphics.pose().translate(x, y);
-            graphics.pose().scale(width, 1);
+            graphics.pose().scale(width * 1.8f, 1.8f);
+            // Yellow glow in three see-through layers
+            for (int r = 11; r >= 7; r -= 2) {
+                graphics.fill(-r, -r / 2, r, r / 2, 0x1CFFEE33);
+                graphics.fill(-r / 2, -r, r / 2, r, 0x1CFFEE33);
+            }
             graphics.fill(-3, -5, 3, 5, 0xFFB8860B);
             graphics.fill(-5, -3, 5, 3, 0xFFB8860B);
             graphics.fill(-3, -4, 3, 4, 0xFFFFD700);

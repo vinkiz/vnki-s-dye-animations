@@ -300,14 +300,14 @@ public class DyeMenu extends Screen {
         }
     }
 
-    // Once a second there is a 1.5% chance for a chromatic dye to appear
+    // Once a second there is a 2% chance for a chromatic dye to appear
     private void chromatic(GuiGraphicsExtractor g, List<String> dyes) {
         long now = System.currentTimeMillis();
         if (prizeName == null) {
             if (now - lastRoll < 1000) return;
             lastRoll = now;
             Random random = new Random();
-            if (random.nextInt(1000) >= 15) return;
+            if (random.nextInt(1000) >= 20) return;
             prizeName = dyes.get(random.nextInt(dyes.size()));
             prizeStart = now;
         }
@@ -449,6 +449,7 @@ public class DyeMenu extends Screen {
 
         box(g, left(), 3, panelWidth(), 17, CARD, EDGE);
         g.centeredText(font, title, width / 2, 8, PINK);
+        boosts(g, mouseX, mouseY);
         if (tab == 1 || tab == 2) progress(g);
         if (tab == 3) achievements(g);
         myHead(g);
@@ -457,6 +458,32 @@ public class DyeMenu extends Screen {
         g.nextStratum();
         if (showStart == 0) chromatic(g, dyes);
         show(g);
+    }
+
+    // This year's boosted dyes, at the right of the title bar
+    private void boosts(GuiGraphicsExtractor g, int mouseX, int mouseY) {
+        String[] dyes = VnkiDyes.boosted();
+        if (dyes == null) {
+            g.text(font, "Boosts: ?", left() + panelWidth() - 52, 8, GRAY);
+            return;
+        }
+        String hover = null;
+        for (int i = 0; i < 3; i++) {
+            int x = left() + panelWidth() - 96 + i * 32;
+            String rate = i == 2 ? "3x" : "2x";
+            g.fakeItem(VnkiDyes.headFor(dyes[i] + " Dye"), x, 3);
+            g.text(font, rate, x + 17, 8, i == 2 ? 0xFFFFAA00 : GREEN);
+            if (mouseX >= x && mouseX < x + 30 && mouseY >= 3 && mouseY < 20) {
+                hover = dyes[i] + " Dye " + rate + " (Year " + VnkiDyes.skyblockYear() + ")";
+            }
+        }
+        // Name of the dye you're pointing at
+        if (hover != null) {
+            g.nextStratum();
+            int w = font.width(hover) + 10, x = left() + panelWidth() - w;
+            box(g, x, 21, w, 16, 0xFF1E1E24, PINK);
+            g.text(font, hover, x + 5, 25, WHITE);
+        }
     }
 
     private void progress(GuiGraphicsExtractor g) {
